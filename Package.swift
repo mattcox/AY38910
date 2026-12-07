@@ -1,0 +1,34 @@
+// swift-tools-version: 5.10
+
+import PackageDescription
+
+let package = Package(
+	name: "AY38910",
+	platforms: [
+		.macOS(.v14),
+		.iOS(.v17),
+		.tvOS(.v17),
+		.macCatalyst(.v17),
+		.visionOS(.v1)
+	],
+	products: [
+		.library(
+			name: "AY38910",
+			targets: [
+				"AY38910"
+			]
+		)
+	],
+	targets: [
+		// No dependencies, and no Foundation, so it builds in Embedded Swift.
+		.target(
+			name: "AY38910"
+		),
+		.testTarget(
+			name: "AY38910Tests",
+			dependencies: [
+				"AY38910"
+			]
+		)
+	]
+)
