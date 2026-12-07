@@ -15,13 +15,15 @@
 /// The chip has three square-wave tone channels, one noise generator shared
 /// between them, and one envelope generator. This model steps each of them
 /// deterministically, and gives the mixed output as one mono sample in the
-/// range -1...1.
+/// range ±32,767. It uses whole numbers only, so it runs the same everywhere,
+/// and fast on microcontrollers without a floating-point unit for doubles.
 ///
 /// The host talks to it the way a CPU does: select a register, then read or
 /// write it. Time moves on with ``advance(cycles:)``, counted in whatever
 /// clock drives the chip; ``clockDivider`` turns that into the chip's own
 /// master clock. On the Spectrum 128K, for example, the AY runs at half the
-/// CPU clock, so the divider is 2 and the machine passes CPU cycles.
+/// CPU clock, so the divider is 2 and the machine passes CPU cycles. Time is
+/// moved on in batches, not one clock at a time, with exactly the same result.
 public struct AY38910: Sendable {
 	/// One of the chip's two general-purpose 8-bit I/O ports.
 	public enum IOPort: Sendable {
@@ -53,14 +55,28 @@ public struct AY38910: Sendable {
 	/// The envelope generator counts once every this many master clocks.
 	private static let envelopeClockDivider = 256
 
-	/// The output level of each of the 16 volume steps. The DAC is roughly
-	/// logarithmic, about 3 dB a step.
-	private static let amplitudeTable: [Double] = [
-		0.0000, 0.0040, 0.0080, 0.0110,
-		0.0160, 0.0230, 0.0330, 0.0470,
-		0.0670, 0.0950, 0.1350, 0.1900,
-		0.2700, 0.3800, 0.5400, 0.7600
+	/// The largest sample ``mixedSample()`` gives, in either direction.
+	public static let maximumSample = 32_767
+
+	/// What one channel adds to the mix at each of the 16 volume steps. The
+	/// DAC is roughly logarithmic, about 3 dB a step. Each is a third of full
+	/// scale times 0, 0.004, 0.008, 0.011, 0.016, 0.023, 0.033, 0.047, 0.067,
+	/// 0.095, 0.135, 0.19, 0.27, 0.38, 0.54 and 0.76, so three channels at the
+	/// loudest reach 0.76 of ``maximumSample``.
+	private static let amplitudeTable: [Int] = [
+		0, 44, 87, 120,
+		175, 251, 360, 513,
+		732, 1_038, 1_475, 2_075,
+		2_949, 4_150, 5_898, 8_300
 	]
+
+	/// One square-wave tone channel.
+	private struct Tone: Sendable {
+		/// Tone clocks left until the output flips.
+		var counter = 1
+
+		var outputHigh = false
+	}
 
 	private var registers: [UInt8]
 	private var selectedRegister: UInt8
@@ -68,8 +84,9 @@ public struct AY38910: Sendable {
 	private var toneClockCounter: Int
 	private var noiseClockCounter: Int
 	private var envelopeClockCounter: Int
-	private var toneCounters: [Int]
-	private var toneOutputs: [Bool]
+	private var toneA = Tone()
+	private var toneB = Tone()
+	private var toneC = Tone()
 	private var noiseCounter: Int
 	private var noiseLFSR: UInt32
 	private var noiseOutputHigh: Bool
@@ -92,8 +109,6 @@ public struct AY38910: Sendable {
 		toneClockCounter = 0
 		noiseClockCounter = 0
 		envelopeClockCounter = 0
-		toneCounters = [1, 1, 1]
-		toneOutputs = [false, false, false]
 		noiseCounter = 1
 		noiseLFSR = 0x1_FFFF
 		noiseOutputHigh = false
@@ -145,17 +160,17 @@ public struct AY38910: Sendable {
 		let inputClocks = inputDividerCounter + cycles
 		let chipClocks = inputClocks / clockDivider
 		inputDividerCounter = inputClocks - (chipClocks * clockDivider)
-		for _ in 0..<chipClocks {
-			stepChipClock()
+		if chipClocks > 0 {
+			runChipClocks(chipClocks)
 		}
 	}
 
-	/// The three channels mixed together, in the range -1...1.
-	public func mixedSample() -> Double {
-		let channelA = channelSample(channel: 0)
-		let channelB = channelSample(channel: 1)
-		let channelC = channelSample(channel: 2)
-		return max(-1.0, min(1.0, (channelA + channelB + channelC) / 3.0))
+	/// The three channels mixed together, in the range ±``maximumSample``.
+	public func mixedSample() -> Int {
+		let mixer = Int(registers[7])
+		return channelSample(0, high: toneA.outputHigh, mixer: mixer)
+			+ channelSample(1, high: toneB.outputHigh, mixer: mixer)
+			+ channelSample(2, high: toneC.outputHigh, mixer: mixer)
 	}
 }
 
@@ -230,45 +245,67 @@ extension AY38910 {
 // MARK: - Generators
 
 extension AY38910 {
-	private mutating func stepChipClock() {
-		toneClockCounter += 1
-		if toneClockCounter >= Self.toneClockDivider {
-			toneClockCounter -= Self.toneClockDivider
-			stepTone(channel: 0)
-			stepTone(channel: 1)
-			stepTone(channel: 2)
+	/// Runs every generator for `chipClocks` master clocks at once.
+	///
+	/// Each generator's prescaler is worked out for the whole batch, then its
+	/// counter is run down by that many ticks with ``countDown(_:ticks:period:)``.
+	/// Registers can't change during a batch, so this ends in exactly the
+	/// state stepping one clock at a time would.
+	private mutating func runChipClocks(_ chipClocks: Int) {
+		let toneClocks = toneClockCounter + chipClocks
+		toneClockCounter = toneClocks % Self.toneClockDivider
+		let toneTicks = toneClocks / Self.toneClockDivider
+		if toneTicks > 0 {
+			runTone(&toneA, ticks: toneTicks, period: tonePeriod(channel: 0))
+			runTone(&toneB, ticks: toneTicks, period: tonePeriod(channel: 1))
+			runTone(&toneC, ticks: toneTicks, period: tonePeriod(channel: 2))
 		}
 
-		noiseClockCounter += 1
-		if noiseClockCounter >= Self.noiseClockDivider {
-			noiseClockCounter -= Self.noiseClockDivider
-			stepNoise()
+		let noiseClocks = noiseClockCounter + chipClocks
+		noiseClockCounter = noiseClocks % Self.noiseClockDivider
+		let noiseTicks = noiseClocks / Self.noiseClockDivider
+		if noiseTicks > 0 {
+			let period = max(1, Int(registers[6] & 0x1F))
+			for _ in 0..<Self.countDown(&noiseCounter, ticks: noiseTicks, period: period) {
+				stepNoiseShiftRegister()
+			}
 		}
 
-		envelopeClockCounter += 1
-		if envelopeClockCounter >= Self.envelopeClockDivider {
-			envelopeClockCounter -= Self.envelopeClockDivider
-			stepEnvelope()
+		let envelopeClocks = envelopeClockCounter + chipClocks
+		envelopeClockCounter = envelopeClocks % Self.envelopeClockDivider
+		let envelopeTicks = envelopeClocks / Self.envelopeClockDivider
+		if envelopeTicks > 0 {
+			let steps = Self.countDown(&envelopeCounter, ticks: envelopeTicks, period: envelopePeriod())
+			for _ in 0..<steps where !envelopeHolding {
+				stepEnvelope()
+			}
 		}
 	}
 
-	private mutating func stepTone(channel: Int) {
-		let period = tonePeriod(channel: channel)
-		toneCounters[channel] -= 1
-		if toneCounters[channel] <= 0 {
-			toneCounters[channel] = period
-			toneOutputs[channel].toggle()
+	/// Runs a counter that counts down once a tick and, on reaching zero,
+	/// reloads with `period`, for `ticks` ticks. Returns how many times it
+	/// reached zero.
+	///
+	/// The counter is at least 1, but can be above `period` if the period was
+	/// lowered since it last reloaded: the old count runs out first.
+	private static func countDown(_ counter: inout Int, ticks: Int, period: Int) -> Int {
+		if ticks < counter {
+			counter -= ticks
+			return 0
+		}
+		let afterFirstReload = ticks - counter
+		counter = period - (afterFirstReload % period)
+		return 1 + (afterFirstReload / period)
+	}
+
+	private func runTone(_ tone: inout Tone, ticks: Int, period: Int) {
+		let flips = Self.countDown(&tone.counter, ticks: ticks, period: period)
+		if flips & 1 != 0 {
+			tone.outputHigh.toggle()
 		}
 	}
 
-	private mutating func stepNoise() {
-		let period = max(1, Int(registers[6] & 0x1F))
-		noiseCounter -= 1
-		if noiseCounter > 0 {
-			return
-		}
-		noiseCounter = period
-
+	private mutating func stepNoiseShiftRegister() {
 		// A 17-bit LFSR, tapped at bits 0 and 3.
 		let bit0 = noiseLFSR & 0x0001
 		let bit3 = (noiseLFSR >> 3) & 0x0001
@@ -277,18 +314,8 @@ extension AY38910 {
 		noiseOutputHigh = (noiseLFSR & 0x0001) != 0
 	}
 
+	/// Moves the envelope one step along its ramp.
 	private mutating func stepEnvelope() {
-		let period = envelopePeriod()
-		envelopeCounter -= 1
-		if envelopeCounter > 0 {
-			return
-		}
-		envelopeCounter = period
-
-		guard !envelopeHolding else {
-			return
-		}
-
 		envelopeVolume += envelopeDirection
 		if (0...15).contains(envelopeVolume) {
 			return
@@ -343,21 +370,16 @@ extension AY38910 {
 		return max(1, (high << 8) | low)
 	}
 
-	private func channelSample(channel: Int) -> Double {
-		let mixer = registers[7]
+	/// One channel's part of the mix: its volume, positive while the signal
+	/// is high and negative while it's low, so the mix has no large DC offset.
+	private func channelSample(_ channel: Int, high toneHigh: Bool, mixer: Int) -> Int {
 		let toneDisabled = ((mixer >> channel) & 0x01) != 0
 		let noiseDisabled = ((mixer >> (channel + 3)) & 0x01) != 0
-
-		let toneGate = toneDisabled || toneOutputs[channel]
-		let noiseGate = noiseDisabled || noiseOutputHigh
-		let signalHigh = toneGate && noiseGate
+		let signalHigh = (toneDisabled || toneHigh) && (noiseDisabled || noiseOutputHigh)
 
 		let volumeRegister = registers[8 + channel]
-		let useEnvelope = (volumeRegister & 0x10) != 0
-		let volumeIndex = max(0, min(15, useEnvelope ? envelopeVolume : Int(volumeRegister & 0x0F)))
-		let amplitude = Self.amplitudeTable[volumeIndex]
-
-		// A centred waveform, so the mixed output carries no large DC offset.
+		let volume = (volumeRegister & 0x10) != 0 ? envelopeVolume : Int(volumeRegister & 0x0F)
+		let amplitude = Self.amplitudeTable[volume]
 		return signalHigh ? amplitude : -amplitude
 	}
 }
@@ -395,8 +417,8 @@ extension AY38910 {
 			toneClockCounter: toneClockCounter,
 			noiseClockCounter: noiseClockCounter,
 			envelopeClockCounter: envelopeClockCounter,
-			toneCounters: toneCounters,
-			toneOutputs: toneOutputs,
+			toneCounters: [toneA.counter, toneB.counter, toneC.counter],
+			toneOutputs: [toneA.outputHigh, toneB.outputHigh, toneC.outputHigh],
 			noiseCounter: noiseCounter,
 			noiseLFSR: noiseLFSR,
 			noiseOutputHigh: noiseOutputHigh,
@@ -425,8 +447,9 @@ extension AY38910 {
 		toneClockCounter = max(0, snapshot.toneClockCounter % Self.toneClockDivider)
 		noiseClockCounter = max(0, snapshot.noiseClockCounter % Self.noiseClockDivider)
 		envelopeClockCounter = max(0, snapshot.envelopeClockCounter % Self.envelopeClockDivider)
-		toneCounters = snapshot.toneCounters.map { max(1, $0) }
-		toneOutputs = snapshot.toneOutputs
+		toneA = Tone(counter: max(1, snapshot.toneCounters[0]), outputHigh: snapshot.toneOutputs[0])
+		toneB = Tone(counter: max(1, snapshot.toneCounters[1]), outputHigh: snapshot.toneOutputs[1])
+		toneC = Tone(counter: max(1, snapshot.toneCounters[2]), outputHigh: snapshot.toneOutputs[2])
 		noiseCounter = max(1, snapshot.noiseCounter)
 		noiseLFSR = snapshot.noiseLFSR == 0 ? 0x1_FFFF : snapshot.noiseLFSR
 		noiseOutputHigh = snapshot.noiseOutputHigh

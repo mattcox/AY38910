@@ -39,7 +39,7 @@ final class AY38910Tests: XCTestCase {
 		ay.advance(cycles: 2)
 		let afterTransition = ay.mixedSample()
 
-		XCTAssertEqual(beforeTransition, initial, accuracy: 1e-12)
+		XCTAssertEqual(beforeTransition, initial)
 		XCTAssertLessThan(initial, 0)
 		XCTAssertLessThan(beforeTransition, 0)
 		XCTAssertGreaterThan(afterTransition, 0)
@@ -57,7 +57,7 @@ final class AY38910Tests: XCTestCase {
 		ay.advance(cycles: 2)
 		let afterStep = ay.mixedSample()
 
-		XCTAssertEqual(beforeStep, initial, accuracy: 1e-12)
+		XCTAssertEqual(beforeStep, initial)
 		XCTAssertGreaterThan(afterStep, beforeStep)
 	}
 
@@ -76,6 +76,41 @@ final class AY38910Tests: XCTestCase {
 		}
 	}
 
+	func testBatchesMatchSingleClocksWithEveryGeneratorRunning() {
+		var bulk = AY38910(clockDivider: 2)
+		configureEverything(ay: &bulk)
+		var stepped = bulk
+
+		// Long and short batches, and register writes between them, including
+		// a lower tone period while a channel's counter is part way down.
+		let chunks = [1, 3, 37, 512, 79, 80, 6_000, 2, 1_023, 44_000]
+		for (index, chunk) in chunks.enumerated() {
+			bulk.advance(cycles: chunk)
+			for _ in 0..<chunk {
+				stepped.advance(cycles: 1)
+			}
+			XCTAssertEqual(bulk.makeSnapshot(), stepped.makeSnapshot(), "After chunk \(index)")
+			XCTAssertEqual(bulk.mixedSample(), stepped.mixedSample())
+
+			let tonePeriod = UInt8(1 + (index * 7) % 40)
+			let noisePeriod = UInt8(index % 32)
+			write([(0, tonePeriod), (6, noisePeriod)], to: &bulk)
+			write([(0, tonePeriod), (6, noisePeriod)], to: &stepped)
+		}
+	}
+
+	func testLoudestMixStaysInRange() {
+		var ay = AY38910()
+		ay.selectRegister(7)
+		ay.writeSelectedRegister(0x3F) // all channels steady high
+		for register: UInt8 in 8...10 {
+			ay.selectRegister(register)
+			ay.writeSelectedRegister(0x0F)
+		}
+		XCTAssertEqual(ay.mixedSample(), 24_900)
+		XCTAssertLessThanOrEqual(ay.mixedSample(), AY38910.maximumSample)
+	}
+
 	func testClockDividerScalesTime() {
 		var divideByOne = AY38910(clockDivider: 1)
 		var divideByFour = AY38910(clockDivider: 4)
@@ -85,7 +120,7 @@ final class AY38910Tests: XCTestCase {
 		divideByOne.advance(cycles: 40)
 		divideByFour.advance(cycles: 160)
 
-		XCTAssertEqual(divideByOne.mixedSample(), divideByFour.mixedSample(), accuracy: 1e-12)
+		XCTAssertEqual(divideByOne.mixedSample(), divideByFour.mixedSample())
 	}
 
 	func testIOPortReadsPinsWhenInputAndLatchWhenOutput() {
@@ -133,6 +168,22 @@ final class AY38910Tests: XCTestCase {
 		XCTAssertEqual(ay.clockDivider, 2)
 		XCTAssertEqual(ay.portBInput, 0x0F)
 		XCTAssertEqual(ay.makeSnapshot(), AY38910(clockDivider: 2).makeSnapshot())
+	}
+
+	/// Three tones, noise on B and C, and a repeating envelope on C.
+	private func configureEverything(ay: inout AY38910) {
+		write([
+			(0, 0x23), (1, 0x01), (2, 0x05), (3, 0x00), (4, 0x40), (5, 0x00),
+			(6, 0x03), (7, 0x08), (8, 0x0F), (9, 0x0A), (10, 0x10),
+			(11, 0x03), (12, 0x00), (13, 0x0E)
+		], to: &ay)
+	}
+
+	private func write(_ writes: [(register: UInt8, value: UInt8)], to ay: inout AY38910) {
+		for (register, value) in writes {
+			ay.selectRegister(register)
+			ay.writeSelectedRegister(value)
+		}
 	}
 
 	private func configureToneAOnly(period: Int, volume: UInt8, ay: inout AY38910) {
