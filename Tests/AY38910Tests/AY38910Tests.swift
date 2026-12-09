@@ -2,6 +2,7 @@
 //  AY38910Tests.swift
 //  AY38910Tests
 //
+//  Created by Matt Cox on 07/12/2026.
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
@@ -83,6 +84,7 @@ final class AY38910Tests: XCTestCase {
 
 		// Long and short batches, and register writes between them, including
 		// a lower tone period while a channel's counter is part way down.
+		//
 		let chunks = [1, 3, 37, 512, 79, 80, 6_000, 2, 1_023, 44_000]
 		for (index, chunk) in chunks.enumerated() {
 			bulk.advance(cycles: chunk)
@@ -170,7 +172,11 @@ final class AY38910Tests: XCTestCase {
 		XCTAssertEqual(ay.makeSnapshot(), AY38910(clockDivider: 2).makeSnapshot())
 	}
 
-	/// Three tones, noise on B and C, and a repeating envelope on C.
+// Three tones, noise on B and C, and a repeating envelope on C.
+//
+// - Parameters:
+//   - ay: The chip.
+//
 	private func configureEverything(ay: inout AY38910) {
 		write([
 			(0, 0x23), (1, 0x01), (2, 0x05), (3, 0x00), (4, 0x40), (5, 0x00),
@@ -179,6 +185,12 @@ final class AY38910Tests: XCTestCase {
 		], to: &ay)
 	}
 
+// Writes registers in order.
+//
+// - Parameters:
+//   - writes: The registers and values, in order.
+//   - ay: The chip.
+//
 	private func write(_ writes: [(register: UInt8, value: UInt8)], to ay: inout AY38910) {
 		for (register, value) in writes {
 			ay.selectRegister(register)
@@ -186,6 +198,13 @@ final class AY38910Tests: XCTestCase {
 		}
 	}
 
+// Sets channel A to a tone at a fixed volume, with every other sound off.
+//
+// - Parameters:
+//   - period: The tone period.
+//   - volume: The volume, 0 to 15.
+//   - ay: The chip.
+//
 	private func configureToneAOnly(period: Int, volume: UInt8, ay: inout AY38910) {
 		ay.selectRegister(0)
 		ay.writeSelectedRegister(UInt8(period & 0xFF))
@@ -197,6 +216,13 @@ final class AY38910Tests: XCTestCase {
 		ay.writeSelectedRegister(volume & 0x1F)
 	}
 
+// Sets channel A to noise at a fixed volume, with every other sound off.
+//
+// - Parameters:
+//   - period: The noise period.
+//   - volume: The volume, 0 to 15.
+//   - ay: The chip.
+//
 	private func configureNoiseAOnly(period: Int, volume: UInt8, ay: inout AY38910) {
 		ay.selectRegister(6)
 		ay.writeSelectedRegister(UInt8(period & 0x1F))
@@ -206,6 +232,14 @@ final class AY38910Tests: XCTestCase {
 		ay.writeSelectedRegister(volume & 0x1F)
 	}
 
+// Sets channel A to the envelope's volume, with tone and noise off, and
+// starts the envelope.
+//
+// - Parameters:
+//   - shape: The envelope shape, register 13.
+//   - period: The envelope period.
+//   - ay: The chip.
+//
 	private func configureEnvelopeAOnly(shape: UInt8, period: Int, ay: inout AY38910) {
 		ay.selectRegister(7)
 		ay.writeSelectedRegister(0x3F) // disable tone/noise gating for all channels
