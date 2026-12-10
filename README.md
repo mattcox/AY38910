@@ -46,6 +46,10 @@ The two I/O ports are registers 14 and 15. The host sets what the chip reads fro
 
 `makeSnapshot()` and `restore(snapshot:)` save and restore the chip's whole state.
 
+## Documentation
+
+The documentation is at [mattcox.github.io/AY38910](https://mattcox.github.io/AY38910/).
+
 ## Installation
 
 AY38910 is distributed using the [Swift Package Manager](https://swift.org/package-manager). To install it within another Swift package, add it as a dependency within your `Package.swift` manifest:
