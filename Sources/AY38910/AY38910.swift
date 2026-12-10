@@ -6,6 +6,8 @@
 //  Copyright © 2026 Matt Cox. All rights reserved.
 //
 
+import EmulatorKit
+
 /// The General Instrument AY-3-8910 programmable sound generator, and its
 /// AY-3-8912 and AY-3-8913 variants.
 ///
@@ -26,7 +28,7 @@
 /// CPU clock, so the divider is 2 and the machine passes CPU cycles. Time is
 /// moved on in batches, not one clock at a time, with exactly the same result.
 ///
-public struct AY38910: Sendable {
+public struct AY38910: Resettable, Sendable {
 /// One of the chip's two general-purpose 8-bit I/O ports.
 ///
 	public enum IOPort: Sendable {

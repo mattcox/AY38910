@@ -19,10 +19,18 @@ let package = Package(
 			]
 		)
 	],
+	dependencies: [
+		.package(
+			path: "../EmulatorKit"
+		)
+	],
 	targets: [
-		// No dependencies, and no Foundation, so it builds in Embedded Swift.
+		// No Foundation, so it builds in Embedded Swift.
 		.target(
-			name: "AY38910"
+			name: "AY38910",
+			dependencies: [
+				"EmulatorKit"
+			]
 		),
 		.testTarget(
 			name: "AY38910Tests",
