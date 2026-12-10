@@ -58,7 +58,7 @@ AY38910 is distributed using the [Swift Package Manager](https://swift.org/packa
 let package = Package(
     // . . .
     dependencies: [
-        .package(url: "https://github.com/mattcox/AY38910.git", branch: "main")
+        .package(url: "https://github.com/mattcox/AY38910.git", from: "0.1.0")
     ],
     // . . .
 )
