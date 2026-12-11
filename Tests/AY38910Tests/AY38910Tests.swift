@@ -77,6 +77,18 @@ final class AY38910Tests: XCTestCase {
 		}
 	}
 
+	func testNextSampleMatchesAdvanceThenMixedSample() {
+		var combined = AY38910(clockDivider: 2)
+		configureEverything(ay: &combined)
+		var separate = combined
+
+		for chunk in [0, 1, 80, 81, 79, 2_000, 3] {
+			separate.advance(cycles: chunk)
+			XCTAssertEqual(combined.nextSample(advancingBy: chunk), separate.mixedSample())
+			XCTAssertEqual(combined.makeSnapshot(), separate.makeSnapshot())
+		}
+	}
+
 	func testBatchesMatchSingleClocksWithEveryGeneratorRunning() {
 		var bulk = AY38910(clockDivider: 2)
 		configureEverything(ay: &bulk)

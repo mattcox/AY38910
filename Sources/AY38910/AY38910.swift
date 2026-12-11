@@ -211,6 +211,22 @@ public struct AY38910: Resettable, Sendable {
 		}
 	}
 
+/// Runs the chip for `cycles` input clocks, then mixes the three channels:
+/// the same as ``advance(cycles:)`` followed by ``mixedSample()``, in one
+/// call that works on the chip where it is. Called from another module,
+/// ``mixedSample()`` is passed a copy of the chip, so a host that makes a
+/// sample at a time, as on a microcontroller, saves a copy each sample.
+///
+/// - Parameters:
+///   - cycles: The input clocks to run for.
+///
+/// - Returns: The sample, in the range ±``maximumSample``.
+///
+	public mutating func nextSample(advancingBy cycles: Int) -> Int {
+		advance(cycles: cycles)
+		return mixedSample()
+	}
+
 /// The three channels mixed together, in the range ±``maximumSample``.
 ///
 /// - Returns: The sample.
@@ -493,6 +509,9 @@ extension AY38910 {
 //
 // - Returns: The channel's part of the mix.
 //
+// Always inlined: as a call, the chip would be copied to pass it.
+//
+	@inline(__always)
 	private func channelSample(_ channel: Int, high toneHigh: Bool, mixer: Int) -> Int {
 		let toneDisabled = ((mixer >> channel) & 0x01) != 0
 		let noiseDisabled = ((mixer >> (channel + 3)) & 0x01) != 0

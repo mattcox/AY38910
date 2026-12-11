@@ -35,12 +35,11 @@ ay.writeSelectedRegister(15)
 var rate = RateConverter(sourceRate: 3_546_900, targetRate: 44_100)
 var samples: [Int16] = []
 for _ in 0..<44_100 {
-	ay.advance(cycles: rate.nextInterval())
-	samples.append(Int16(ay.mixedSample()))
+	samples.append(Int16(ay.nextSample(advancingBy: rate.nextInterval())))
 }
 ```
 
-`mixedSample()` gives the three channels mixed, in the range ±`AY38910.maximumSample`. Time can move on in batches of any size, with exactly the same result as one clock at a time.
+`nextSample(advancingBy:)` runs the chip on and gives the three channels mixed, in the range ±`AY38910.maximumSample`. It's the same as `advance(cycles:)` followed by `mixedSample()`, but changes the chip in place, where calling `mixedSample()` from another module copies it, which matters on a microcontroller. Time can move on in batches of any size, with exactly the same result as one clock at a time.
 
 The two I/O ports are registers 14 and 15. The host sets what the chip reads from them with `portAInput` and `portBInput`, and reads what the chip drives with `output(of:)`. The 8912 wires only port A, and the 8913 neither.
 
